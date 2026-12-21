@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="name">
+  <title id="name">FadeUp</title>
+  <rect width="512" height="512" rx="112" fill="#090909"/>
+  <path id="F" fill="#FFF" d="M66 164H228V216H128V252H228V306H128V394H66Z"/>
+  <path id="U" fill="#EF233C" d="M236 164L286 99L336 164H316V305C316 326 330 340 349 340C368 340 382 326 382 305V164H444V305C444 359 403 399 349 399C295 399 256 359 256 305V164Z"/>
+</svg>
