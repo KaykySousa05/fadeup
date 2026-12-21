@@ -38,5 +38,55 @@ assert.equal(
   1,
 );
 await assert.rejects(book("a", 720));
-console.log("OK");
+await sql(
+  `reset role;alter table auth.users add column email text,add column email_confirmed_at timestamp default now();update auth.users set email='test@example.org' where id='${id}'`,
+);
+await sql(readFileSync("supabase/002.sql", "utf8"));
+assert.equal(await count("select * from bookings"), 3);
+await sql(
+  `set role authenticated;select new_shop('unit','Unidade','test@example.org',array['Bob']);update shops set active=true where id='unit';set test.uid='${id}'`,
+);
+await assert.rejects(
+  sql("select new_shop('evil','Unidade','test@example.org',array['Bob'])"),
+);
+assert.equal(await count("select * from plans"), 0);
+const cfg = (shop, opens = 600) =>
+  sql(
+    `select configure_shop('${shop}','Unidade',array['Bob'],jsonb_set(settings,'{opens}','${opens}'), '{"Bob":30}') from shops where id='${shop}'`,
+  );
+await assert.rejects(cfg("b"));
+await cfg("unit");
+await sql("set role anon");
+await assert.rejects(sql("select * from rates"));
+await assert.rejects(book("unit", 540));
+await book("unit", 600);
+await assert.rejects(book("unit", 630), { code: "23P01" });
+await sql("set role authenticated");
+await assert.rejects(cfg("unit", 660));
+assert.equal(
+  await count("select * from bookings where shop='unit' and commission=21"),
+  1,
+);
+assert.equal(
+  await count("select * from bookings where shop='a' and commission=0"),
+  2,
+);
+console.log("OK: migração, permissões, reservas, horários e comissões");
+const receive = "select receive_fee('unit',current_date,89,current_date+30)";
+await assert.rejects(sql(receive));
+await sql(
+  `set test.uid='${other}';update plans set plan='Mensal',fee=89,due=current_date where shop='unit'`,
+);
+await sql(receive);
+await assert.rejects(sql(receive));
+assert.equal(await count("select * from receipts"), 1);
+await sql("set role anon");
+const ask = (price) =>
+  sql(
+    `select reserve_v2('unit',current_date+1,'Bob','Corte',750,'Teste','11999999999',${price},30)`,
+  );
+await assert.rejects(ask(40));
+await ask(45);
+await assert.rejects(sql("select * from receipts"));
+console.log("OK: mensalidade, duplicidade e controle de preço");
 await pg.close();
