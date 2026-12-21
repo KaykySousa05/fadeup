@@ -1,3 +1,6 @@
+import { Master } from "./master";
+import { Board } from "./business";
+import { isOpen, money } from "./data";
 import { useState, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -81,13 +84,7 @@ function App() {
       const ids = demo
         ? all.map((s) => s.id)
         : auth
-          ? await Promise.all(
-              all.map(async (s) =>
-                (await db!.rpc("owns", { sid: s.id }).throwOnError()).data
-                  ? s.id
-                  : "",
-              ),
-            )
+          ? (await db!.rpc("my_shops").throwOnError()).data
           : [];
       if (live) {
         set(all);
@@ -145,7 +142,11 @@ function App() {
               <p>Acesso restrito à administração.</p>
             )
           ) : (
-            <Workspace list={business} business />
+            <Workspace
+              list={business}
+              business
+              refresh={() => reload((v) => v + 1)}
+            />
           )
         ) : (
           <Home />
@@ -262,38 +263,64 @@ function Workspace({
   list,
   slug,
   business = false,
+  refresh,
 }: {
   list: Shop[];
   slug?: string;
   business?: boolean;
+  refresh?: () => void;
 }) {
   const [id, set] = useState(slug || "");
   const s = list.find((x) => x.id === id) || (!slug ? list[0] : undefined);
   return (
-    <div className="panel">
+    <div className={business ? "desk" : "panel book"}>
       <small>FadeUp {business ? "Business" : "Booking"}</small>
       <h2>{business ? "Agenda da equipe" : "Agendar horário"}</h2>
       {!s ? (
         <p>Nenhuma barbearia disponível para este acesso.</p>
       ) : (
         <>
-          <label>
-            Barbearia
-            <select value={s.id} onChange={(e) => set(e.target.value)}>
-              {list.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {business ? <Board key={s.id} s={s} /> : <Book key={s.id} s={s} />}
+          {slug ? (
+            <div className="identity branding">
+              {s.settings.logo && (
+                <img
+                  src={s.settings.logo}
+                  referrerPolicy="no-referrer"
+                  alt=""
+                />
+              )}
+              <div>
+                <h3>{s.name}</h3>
+                <p>{s.settings.address}</p>
+              </div>
+            </div>
+          ) : (
+            <label>
+              Barbearia
+              <select value={s.id} onChange={(e) => set(e.target.value)}>
+                {list.map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {business ? (
+            <Board key={s.id} s={s} refresh={refresh!} />
+          ) : (
+            <Book
+              key={s.id + JSON.stringify(s.settings) + s.staff.join()}
+              s={s}
+            />
+          )}
         </>
       )}
     </div>
   );
 }
 function Book({ s }: { s: Shop }) {
+  const { services, opens, closes, photos } = s.settings;
   const [item, pick] = useState(services[0]),
     [barber, choose] = useState(s.staff[0]),
     [day, change] = useState(date()),
@@ -314,9 +341,13 @@ function Book({ s }: { s: Shop }) {
       live = false;
     };
   }, [day, barber, revision]);
-  const hours = Array.from({ length: 18 }, (_, i) => 540 + i * 30).filter(
+  const hours = Array.from(
+    { length: (closes - opens) / 30 },
+    (_, i) => opens + i * 30,
+  ).filter(
     (i) =>
-      i + item.duration <= 1080 &&
+      isOpen(s, day) &&
+      i + item.duration <= closes &&
       future(day, i) &&
       slots &&
       free(slots, i, item.duration),
@@ -327,13 +358,13 @@ function Book({ s }: { s: Shop }) {
         <Check />
         <h2>Horário confirmado!</h2>
         <p>
-          {item.service} com {barber} · R$ {item.price}
+          {item.service} com {barber} · {money(item.price)}
         </p>
-        <strong>
+        <strong className="block">
           {format(day)} às {time(m)}
         </strong>
         <button
-          className="btn mt-6"
+          className="btn mt-6 block"
           onClick={() => {
             finish(false);
             retry(revision + 1);
@@ -369,7 +400,7 @@ function Book({ s }: { s: Shop }) {
           finish(true);
         } catch {
           say(
-            "Não foi possível confirmar. Confira os horários disponíveis e tente novamente.",
+            "Não foi possível confirmar. Atualize a página e confira os valores e horários.",
           );
           retry(revision + 1);
         } finally {
@@ -379,34 +410,49 @@ function Book({ s }: { s: Shop }) {
     >
       <fieldset disabled={saving}>
         <label>Serviço</label>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="catalog">
           {services.map((x) => (
             <button
               type="button"
               key={x.service}
-              className={x === item ? "selected" : ""}
+              className={x.service === item.service ? "selected" : ""}
               onClick={() => {
                 pick(x);
                 select(0);
               }}
             >
               {x.service}
-              <p>{x.duration} min</p>R$ {x.price}
+              <p>{x.duration} min</p>
+              {money(x.price)}
             </button>
           ))}
         </div>
-        <label>
-          Profissional
-          <select value={barber} onChange={(e) => choose(e.target.value)}>
-            {s.staff.map((n) => (
-              <option key={n}>{n}</option>
-            ))}
-          </select>
-        </label>
+        <label>Profissional</label>
+        <div className="people">
+          {s.staff.map((n) => (
+            <button
+              type="button"
+              className={n === barber ? "selected" : ""}
+              key={n}
+              onClick={() => {
+                choose(n);
+                say("");
+              }}
+            >
+              {photos[n] ? (
+                <img src={photos[n]} referrerPolicy="no-referrer" alt="" />
+              ) : (
+                <b aria-hidden="true">{n.slice(0, 1)}</b>
+              )}
+              {n}
+            </button>
+          ))}
+        </div>
         <label>Data · {format(day)}</label>
-        <div className="days">
+        <div className="calendar">
           {Array.from({ length: 14 }, (_, i) => date(i)).map((d) => (
             <button
+              disabled={!isOpen(s, d)}
               key={d}
               type="button"
               className={day === d ? "selected" : ""}
@@ -455,129 +501,18 @@ function Book({ s }: { s: Shop }) {
             autoComplete="tel"
           />
         </label>
+        {m > 0 && (
+          <div className="summary">
+            {item.service} · {barber} · {format(day)} às {time(m)} ·{" "}
+            {money(item.price)}
+          </div>
+        )}
         {msg && <p role="alert">{msg}</p>}
         <button disabled={!hours.includes(m)} className="primary">
           {saving ? "Confirmando…" : "Confirmar agendamento"} <ChevronRight />
         </button>
       </fieldset>
     </form>
-  );
-}
-function Board({ s }: { s: Shop }) {
-  const [day, set] = useState(date()),
-    [rows, show] = useState<Booking[]>([]),
-    [rev, refresh] = useState(0),
-    [msg, say] = useState("");
-  useEffect(() => {
-    let live = true;
-    show([]);
-    say("Carregando…");
-    agenda(s.id, day)
-      .then((r) => {
-        if (live) {
-          show(r.sort((a, b) => a.start_min - b.start_min));
-          say(r.length ? "" : "Nenhum agendamento nesta data.");
-        }
-      })
-      .catch(() => live && say("Erro ao consultar agenda."));
-    return () => {
-      live = false;
-    };
-  }, [day, rev, s.id]);
-  return (
-    <>
-      <a className="row" href={"#booking/" + s.id}>
-        Abrir página de reservas <ArrowUpRight />
-      </a>
-      <label>
-        Data da agenda
-        <input type="date" value={day} onChange={(e) => set(e.target.value)} />
-      </label>
-      <div className="row">
-        <h3>
-          {rows.filter((x) => x.status !== "Cancelado").length} atendimentos
-        </h3>
-        <button onClick={() => refresh(rev + 1)}>
-          <RefreshCw className="inline" /> Atualizar
-        </button>
-      </div>
-      <p>
-        Total concluído · R${" "}
-        {rows.reduce(
-          (sum, b) => sum + (b.status === "Concluído" ? b.price : 0),
-          0,
-        )}
-      </p>
-      <p>{msg}</p>
-      {rows.map((b) => (
-        <section key={b.id}>
-          <div className="row">
-            <strong>
-              {time(b.start_min)} · {b.customer}
-            </strong>
-            {b.status}
-          </div>
-          <p>
-            {b.service} com {b.barber} · R$ {b.price}
-          </p>
-          <a href={"tel:" + b.phone}>{b.phone}</a>
-          {b.status === "Confirmado" && (
-            <div className="flex gap-3 mt-4">
-              {["Concluído", "Cancelado"].map((v, i) => (
-                <button
-                  key={v}
-                  onClick={async () => {
-                    if (
-                      confirm(
-                        (i ? "Cancelar" : "Concluir") + " este atendimento?",
-                      )
-                    )
-                      try {
-                        await update(b.id, v);
-                        refresh(rev + 1);
-                      } catch {
-                        say("Erro ao salvar. Atualize a agenda.");
-                      }
-                  }}
-                >
-                  {i ? "Cancelar" : "Concluir"}
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-      ))}
-    </>
-  );
-}
-function Master({ list, refresh }: { list: Shop[]; refresh: () => void }) {
-  return (
-    <div className="panel">
-      <small>FadeUp Master</small>
-      <h2>Barbearias</h2>
-      {list.map((s) => (
-        <section className="row" key={s.id}>
-          <div>
-            {s.name}
-            <p>
-              {s.active ? "Ativa" : "Pausada"} · {s.staff.length} profissionais
-            </p>
-          </div>
-          <button
-            onClick={async () => {
-              try {
-                await toggle(s);
-                refresh();
-              } catch {
-                alert("Não foi possível alterar o acesso.");
-              }
-            }}
-          >
-            {s.active ? "Pausar" : "Ativar"}
-          </button>
-        </section>
-      ))}
-    </div>
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);
